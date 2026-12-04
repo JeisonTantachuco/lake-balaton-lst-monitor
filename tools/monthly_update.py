@@ -61,7 +61,7 @@ def list_all_features(ee, asset_id):
             params["pageToken"] = page_token
         resp = ee.data.listFeatures(params)
         out.extend(resp.get("features", []))
-        page_token = resp.get("next_page_token")
+        page_token = resp.get("nextPageToken")
         if not page_token:
             break
     return out
@@ -174,6 +174,15 @@ def main():
         region_id = r.get("region_id", "whole_lake")
         pools.setdefault((r["stream_id"], region_id, doy_of(r["date_utc"])), []).append(
             r["anomaly_pixel_first_c"])
+
+    expected_rows = ee.FeatureCollection(root + "historical_pixelfirst_pool").size().getInfo()
+    if len(hist) != expected_rows:
+        raise RuntimeError("historical pool incomplete: read %d of %d rows" % (len(hist), expected_rows))
+    have = {(stream_id, region_id) for stream_id, region_id, _doy in pools}
+    missing = [(sid, region_id) for sid in STREAMS for region_id in ("whole_lake",) + tuple(BASIN_LABELS)
+               if (sid, region_id) not in have]
+    if missing:
+        raise RuntimeError("historical pool has no rows for: %s" % missing)
 
     def pooled_sample(stream_id, region_id, doy):
         vals = []
