@@ -49,6 +49,11 @@ from build_headline_daily import (  # noqa: E402
     BASIN_LABELS, VALUE_BANDS, _grouped_region_stats)
 
 
+
+# QA-003 (2026-12-05): a 2003-2022 day enters the ranking pool only if at least 5% of the
+# lake / basin pixels were valid that day (Grim, Knievel & Crosman 2013).
+MIN_POOL_VALID_FRACTION = 0.05
+
 def list_all_features(ee, asset_id):
     """ee.FeatureCollection(...).getInfo() aborts above 5000 features; page through
     ee.data.listFeatures instead, which this project's other large tables never
@@ -169,8 +174,12 @@ def main():
                        "through": through}))
 
     hist = [f["properties"] for f in list_all_features(ee, root + "historical_pixelfirst_pool")]
+    if any(r.get("valid_fraction") is None for r in hist):
+        raise RuntimeError("historical pool rows lack valid_fraction; cannot apply QA-003")
     pools = {}
     for r in hist:
+        if r["valid_fraction"] < MIN_POOL_VALID_FRACTION:  # QA-003: pool day needs >=5% of the unit clear
+            continue
         region_id = r.get("region_id", "whole_lake")
         pools.setdefault((r["stream_id"], region_id, doy_of(r["date_utc"])), []).append(
             r["anomaly_pixel_first_c"])

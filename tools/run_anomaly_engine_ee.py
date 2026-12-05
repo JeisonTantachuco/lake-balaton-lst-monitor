@@ -51,9 +51,12 @@ MONTHLY_MIN_VALID_DAYS = 3                           # QA-002 / METH-005
 PERCENTILE_MIN_N = 10                                # METH-003
 PERCENTILE_FULL_N = 20                               # METH-003
 WARM_PERCENTILE = 90.0                               # METH-004
+# METH-004-A1 (2026-12-05): the former >=99th-percentile tier ("extreme warm observation")
+# is merged into "unusually warm" -- pools of 58-~200 values cannot resolve a 99th percentile
+# (Wilks 1941 needs n >= 299).
 LABEL_BREAKS = ((10.0, "below normal"), (90.0, "within normal range"),
-                (95.0, "warm"), (99.0, "unusually warm"))
-LABEL_TOP = "extreme warm observation"
+                (95.0, "warm"))
+LABEL_TOP = "unusually warm"
 
 EE_CLIENT_REQUEST_DEADLINE_SECONDS = 480
 TRANSPORT_MAX_ATTEMPTS = 1
@@ -1188,7 +1191,7 @@ def self_test() -> int:
     # classification boundaries
     for pct, label in [(5, "below normal"), (10, "within normal range"),
                        (89.999, "within normal range"), (90, "warm"), (95, "unusually warm"),
-                       (99, "extreme warm observation"), (100, "extreme warm observation")]:
+                       (99, "unusually warm"), (100, "unusually warm")]:
         if classify(pct) != label:
             failures.append(f"classify:{pct}->{classify(pct)}!={label}")
     if classify(None) != "historical context unavailable":
@@ -1241,7 +1244,7 @@ def self_test() -> int:
     rec = anomaly_record(warm_daily, jan15)
     if rec["confidence"] != "ok" or rec["anomaly_vs_median_c"] is None or \
        rec["historical_percentile"] is None or rec["percentile_confidence"] != "full" or \
-       rec["classification"] not in ("unusually warm", "extreme warm observation", "warm"):
+       rec["classification"] not in ("unusually warm", "warm"):
         failures.append("anomaly_record_warm:" + json.dumps(rec))
     if rec["anomaly_vs_median_c"] <= 0:
         failures.append("anomaly_record_sign")
