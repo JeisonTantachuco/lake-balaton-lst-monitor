@@ -1,5 +1,5 @@
 /**
- * Lake Balaton — water-surface temperature monitor (Phase 4 Earth Engine App).
+ * Lake Balaton Water-Surface Temperature Monitor (Phase 4 Earth Engine App).
  *
  * Published as a Google Earth Engine App from the Code Editor (Apps -> Publish).
  * A new, separate application; it does not modify the reference Li et al. (2024) app.
@@ -172,6 +172,17 @@ var LABEL_DISPLAY = {
   'unusually warm':           'Unusually warm',
   'extreme warm observation': 'Extreme warm reading'
 };
+// Pale tints of LABEL_COLOUR, used as the result panel's own background so the verdict
+// is visible at a glance even before reading any text — light enough that the usual
+// near-black text inside stays legible on top of it.
+var LABEL_BG = {
+  'below normal':             '#e7f1f9',
+  'within normal range':      '#e9f6ec',
+  'warm':                     '#fff2e0',
+  'unusually warm':           '#fde8db',
+  'extreme warm observation': '#fbe0d8'
+};
+var DEFAULT_READOUT_BG = '#f6f6f6';
 
 var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
                    'July', 'August', 'September', 'October', 'November', 'December'];
@@ -219,7 +230,7 @@ function ordinal(n) {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 // Compact "where it ranks" text for placing next to the classification label. The
-// label is a threshold band (90 / 95 / 99th percentile) — showing the percentile
+// label is a threshold band (90 / 95th percentile) — showing the percentile
 // beside it makes a borderline reading visibly borderline rather than a hard fact.
 function percentileText(pct) {
   if (pct === null || pct === undefined) { return ''; }
@@ -445,7 +456,7 @@ function computeLstRange(lstImage, callback) {
 }
 
 /* -- header -- */
-panel.add(ui.Label('Lake Balaton — water-surface temperature monitor',
+panel.add(ui.Label('Lake Balaton Water-Surface Temperature Monitor',
   {fontSize: '20px', fontWeight: 'bold', margin: '2px 0'}));
 panel.add(ui.Label(
   'Surface temperature of Lake Balaton from the MODIS instruments on NASA’s Terra and '
@@ -456,6 +467,41 @@ var coverageLabel = ui.Label(
   'Checking the latest available date…',
   {fontSize: '13px', color: '#888', margin: '0 0 8px 0'});
 panel.add(coverageLabel);
+
+// Scoped, per-block disclosure: each secondary explanatory note gets its OWN toggle
+// button, placed immediately next to the control/result it explains, instead of one
+// shared switch that reveals everything at once. Reading about the drift-bias warning
+// no longer also forces the anomaly-coverage explanation (and vice versa) into view.
+// `wireToggle` just wires a persistent button to a persistent content panel; both must
+// already exist (declared once, never recreated) so a data refresh that clears and
+// refills the content panel's TEXT never resets whether it's currently open.
+function wireToggle(button, contentPanel, question) {
+  var shown = false;
+  button.onClick(function () {
+    shown = !shown;
+    contentPanel.style().set('shown', shown);
+    button.setLabel((shown ? '▾ ' : '▸ ') + question);
+  });
+}
+function questionButton(question) {
+  return ui.Button({
+    label: '▸ ' + question,
+    style: {fontWeight: 'normal', fontSize: '11px', color: '#1565c0', margin: '2px 0 1px 0',
+            backgroundColor: 'rgba(0,0,0,0)', border: '0', stretch: 'horizontal'}
+  });
+}
+
+/* -- result, always first: the actual answer to "is it unusual right now" sits in its
+   own panel above every control, so it can never be pushed down by anything expanding
+   below it. Both panels exist simultaneously; refresh() below shows exactly one via
+   style().set('shown', ...) depending on the Single day / Whole month toggle, exactly
+   as it already did before this panel was simply lower on the page. -- */
+var dailyReadout = ui.Panel({style: {margin: '0 0 8px 0', padding: '9px',
+  backgroundColor: DEFAULT_READOUT_BG, border: '1px solid #ddd'}});
+var monthlyReadout = ui.Panel({style: {margin: '0 0 8px 0', padding: '9px',
+  backgroundColor: DEFAULT_READOUT_BG, border: '1px solid #ddd'}});
+panel.add(dailyReadout);
+panel.add(monthlyReadout);
 
 /* -- controls -- */
 // SPACE-003 — whole lake (default) or one of the 4 derived basins. Changing this
@@ -498,7 +544,22 @@ panel.add(streamSelectPanel);
 // not buried further down the page, since it is a direct comment on the clock window
 // shown just above it.
 var overpassPanel = ui.Panel({style: {margin: '1px 0 4px 0'}});
+// Split into an always-visible primary line (the measured overpass time itself) and a
+// persistent "details" sub-panel (the explanatory sentence + the drift-bias warning,
+// the literal "red warning" text), opened by its own scoped question button rather
+// than a shared app-wide switch.
+var overpassMainLabel = ui.Label('', {fontSize: '12px', fontWeight: 'bold', color: '#555', margin: '0'});
+var overpassDetailsPanel = ui.Panel({style: {margin: '1px 0 0 0', shown: false}});
+var overpassToggle = questionButton('Why might this reading run warm or cool?');
+wireToggle(overpassToggle, overpassDetailsPanel, 'Why might this reading run warm or cool?');
+overpassPanel.add(overpassMainLabel);
+overpassPanel.add(overpassToggle);
+overpassPanel.add(overpassDetailsPanel);
 panel.add(overpassPanel);
+function clearOverpassPanel() {
+  overpassMainLabel.setValue('');
+  overpassDetailsPanel.clear();
+}
 // Two earlier attempts put the clock text inside the dropdown by mutating its existing
 // items in place (`streamSelect.items().reset(...)`) — both left the dropdown showing
 // "select value" until clicked twice, an apparent Earth Engine UI quirk with mutating a
@@ -532,7 +593,21 @@ mapModeSelect.onChange(refresh);
 // (today's own cloud cover vs. that pixel's own historical data being too thin), plus the
 // map's own colour-scale legend text.
 var anomalyCoveragePanel = ui.Panel({style: {margin: '1px 0 4px 0'}});
+// Same split as overpassPanel above: an always-visible headline (the coverage %) and a
+// persistent "details" sub-panel (the explanation + the "not yet independently reviewed"
+// warning), opened by its own scoped question button.
+var anomalyHeadlineLabel = ui.Label('', {fontSize: '12px', fontWeight: 'bold', color: '#555', margin: '0'});
+var anomalyDetailsPanel = ui.Panel({style: {margin: '1px 0 0 0', shown: false}});
+var anomalyToggle = questionButton('What does this coverage number mean?');
+wireToggle(anomalyToggle, anomalyDetailsPanel, 'What does this coverage number mean?');
+anomalyCoveragePanel.add(anomalyHeadlineLabel);
+anomalyCoveragePanel.add(anomalyToggle);
+anomalyCoveragePanel.add(anomalyDetailsPanel);
 panel.add(anomalyCoveragePanel);
+function clearAnomalyCoveragePanel() {
+  anomalyHeadlineLabel.setValue('');
+  anomalyDetailsPanel.clear();
+}
 
 // Single-day view: a date field that opens a month/year calendar when clicked
 // (drag the handle underneath for quick day-by-day scrubbing). Wrapped in its own
@@ -561,7 +636,7 @@ function buildDateSlider(endIso, valueIso) {
 }
 buildDateSlider(LAST_EXPORT_DATE, LAST_EXPORT_DATE);   // placeholder range; corrected below
 var dateGroup = ui.Panel();
-dateGroup.add(ui.Label('Date  —  click the date to open a calendar',
+dateGroup.add(ui.Label('Date (click to open a calendar)',
   {fontWeight: 'bold', margin: '8px 0 2px 0'}));
 dateGroup.add(dateSliderPanel);
 dateGroup.add(ui.Label(
@@ -635,40 +710,39 @@ monthGroup.add(ui.Label('Month', {fontWeight: 'bold', margin: '8px 0 2px 0'}));
 monthGroup.add(monthYearSelectPanel);
 panel.add(monthGroup);
 
-/* -- daily section -- */
-var dailyReadout = ui.Panel({style: {margin: '9px 0 5px 0', padding: '9px',
-  backgroundColor: '#f6f6f6', border: '1px solid #ddd'}});
+/* -- daily section (dailyReadout itself lives at the TOP of the panel now — see the
+   "result, always first" block right after the header) -- */
 var dailyChartPanel = ui.Panel();
 var passTablePanel  = ui.Panel({style: {margin: '4px 0'}});
 var weatherPanel    = ui.Panel({style: {margin: '4px 0'}});
-panel.add(dailyReadout);
 panel.add(dailyChartPanel);
 panel.add(passTablePanel);
 panel.add(weatherPanel);
 
-/* -- monthly section -- */
-var monthlyReadout = ui.Panel({style: {margin: '9px 0 5px 0', padding: '9px',
-  backgroundColor: '#f6f6f6', border: '1px solid #ddd'}});
+/* -- monthly section (monthlyReadout also lives at the top — see above) -- */
 var monthlyChartPanel = ui.Panel();
-panel.add(monthlyReadout);
 panel.add(monthlyChartPanel);
 
 /* -- about -- */
-panel.add(ui.Label('About this tool', {fontWeight: 'bold', fontSize: '14px', margin: '12px 0 2px 0'}));
-panel.add(ui.Label(
+var aboutContent = ui.Panel({style: {margin: '2px 0 0 0', shown: false}});
+var aboutToggle = questionButton('What is this tool measuring?');
+wireToggle(aboutToggle, aboutContent, 'What is this tool measuring?');
+panel.add(aboutToggle);
+aboutContent.add(ui.Label(
   'Lake-surface temperature from NASA MODIS (Terra + Aqua, 1 km). Each of the four daily passes '
   + '(Aqua ~03:00, Terra ~11:30, Aqua ~14:00, Terra ~22:00 Hungarian time) is averaged over the '
   + 'clear-sky lake pixels and compared to its own 2003–2022 history for the same time of year '
   + '(±5-day window). The passes are never merged. Heavy cloud = no reading.',
   {fontSize: '12px', color: '#888', margin: '0'}));
-panel.add(ui.Label(
+aboutContent.add(ui.Label(
   'Validated: over 2003–2024, our monthly average sits within ~0.5 °C of Landsat’s (a different '
   + 'satellite) reading for the same month on average, and the lake’s standout months (Feb 2024, '
   + 'summer 2024, 2024 as the warmest year) line up with the official Copernicus Climate Change '
-  + 'Service bulletins for those periods — see the project’s methodology write-up for the exact '
-  + 'comparison and sources. Reliable for spotting unusual readings, not calibrated to the exact '
-  + 'degree. The "Weather" panel is ERA5-Land reanalysis — context, never a measurement of the water.',
+  + 'Service bulletins for those periods (see the project’s methodology write-up for the exact '
+  + 'comparison and sources). Reliable for spotting unusual readings, not calibrated to the exact '
+  + 'degree. The "Weather" panel is ERA5-Land reanalysis: context, never a measurement of the water.',
   {fontSize: '12px', color: '#888', margin: '4px 0 0 0'}));
+panel.add(aboutContent);
 
 /* ------------------------------------------------------- readout components */
 
@@ -881,7 +955,7 @@ function updateDaily() {
     // an accepted reading at all.
     setPixelLayer(null);
     updateLegend(null);
-    overpassPanel.clear();
+    clearOverpassPanel();
   }
 
   dailyReadout.clear();
@@ -907,7 +981,7 @@ function updateDaily() {
     // whether *a* MODIS scene exists that day (which can be true even on a day this
     // pass's reading was rejected outright, and previously left a pixel map on screen
     // for a "No reading for this day" pass).
-    if (p) { drawDailyMap(streamId, dstr, p); } else { setPixelLayer(null); updateLegend(null); overpassPanel.clear(); }
+    if (p) { drawDailyMap(streamId, dstr, p); } else { setPixelLayer(null); updateLegend(null); clearOverpassPanel(); }
   });
 
   if (!mapNeedsRedraw) { return; }
@@ -929,7 +1003,7 @@ function drawDailyMap(streamId, dstr, p) {
   col.size().evaluate(function (n) {
     if (!n) {
       setPixelLayer(null); updateLegend(null); fillOverpassPanel(streamId, dstr, null);
-      anomalyCoveragePanel.clear();
+      clearAnomalyCoveragePanel();
       return;
     }
     var image = ee.Image(col.first());
@@ -937,7 +1011,7 @@ function drawDailyMap(streamId, dstr, p) {
     if (mode === 'anomaly') {
       drawAnomalyMap(image, streamId, dstr, p);
     } else {
-      anomalyCoveragePanel.clear();
+      clearAnomalyCoveragePanel();
       var lstC = acceptedLstC(image, s).clip(LAKE_GEOM);
       currentLstVis = lstVisForMonth(Number(dstr.slice(5, 7)));
       setPixelLayer(lstC, s.short + ' — ' + dstr, currentLstVis);
@@ -998,7 +1072,7 @@ function drawAnomalyMap(image, streamId, dstr, p) {
 }
 
 function fillAnomalyCoveragePanel(counts, p) {
-  anomalyCoveragePanel.clear();
+  clearAnomalyCoveragePanel();
   if (!counts || !counts.lake_total) { return; }
   var total = counts.lake_total;
   var todayPct = Math.round((p.valid_water_fraction || 0) * 100);
@@ -1010,21 +1084,20 @@ function fillAnomalyCoveragePanel(counts, p) {
   // figure wins and this is capped at it rather than shown as a number known to be too high.
   var bothPctRaw = Math.round(((counts.anomaly_ok || 0) / total) * 100);
   var bothPct = Math.min(bothPctRaw, todayPct, histPct);
-  anomalyCoveragePanel.add(ui.Label('Anomaly map coverage: ~' + bothPct + '% of the lake',
-    {fontSize: '12px', fontWeight: 'bold', color: '#555', margin: '0'}));
-  anomalyCoveragePanel.add(ui.Label(
+  anomalyHeadlineLabel.setValue('Anomaly map coverage: ~' + bothPct + '% of the lake');
+  anomalyDetailsPanel.add(ui.Label(
     'Needs both: today’s own clear-sky reading (' + todayPct + '% of the lake today, the exact '
     + 'figure used elsewhere on this page) AND a reliable historical normal for that exact '
     + 'pixel (~' + histPct + '% of the lake has at least ' + ANOMALY_MIN_HISTORICAL_N
     + ' historical readings for this time of year). A blank pixel can be missing for either '
     + 'reason, or both, and there is no way to tell which from the map alone. The ~ figures '
     + 'are approximate, computed live at whatever grid resolution Earth Engine happens to '
-    + 'pick for this specific view — the same approximation already used for other live map '
-    + 'statistics in this app, not a new source of imprecision; "both" is capped so it can '
+    + 'pick for this specific view (the same approximation already used for other live map '
+    + 'statistics in this app, not a new source of imprecision). "Both" is capped so it can '
     + 'never display above either ingredient on its own, which a true intersection never can.',
     {fontSize: '11px', color: '#888', margin: '1px 0 0 0'}));
-  anomalyCoveragePanel.add(ui.Label(
-    'This map is new, and computed live — not yet independently reviewed the way the rest '
+  anomalyDetailsPanel.add(ui.Label(
+    'This map is new, and computed live: not yet independently reviewed the way the rest '
     + 'of this product has been.',
     {fontSize: '11px', color: '#cc4c02', margin: '2px 0 0 0'}));
 }
@@ -1049,34 +1122,32 @@ function driftBiasNote(streamId) {
   if (streamId === 'terra_day') {
     return 'When this pass happens earlier than its own historical nominal window, it samples '
       + 'the lake before as much of the day’s warming has occurred, which can read '
-      + 'systematically ‘too cool’ — a sensor-timing effect, not a real anomaly.';
+      + 'systematically ‘too cool,’ a sensor-timing effect, not a real anomaly.';
   }
   if (streamId === 'aqua_day') {
     return 'When this pass happens later than its own historical nominal window, it samples the '
-      + 'lake closer to the day’s peak heat, which can read systematically ‘too warm’ '
-      + '— a sensor-timing effect, not a real anomaly.';
+      + 'lake closer to the day’s peak heat, which can read systematically ‘too warm,’ '
+      + 'a sensor-timing effect, not a real anomaly.';
   }
   return '';
 }
 
 function fillOverpassPanel(streamId, dstr, meanUtcHour) {
-  overpassPanel.clear();
+  clearOverpassPanel();
   if (meanUtcHour === null || meanUtcHour === undefined) { return; }
   var actual = formatHungarianClock(meanUtcHour, dstr);
-  overpassPanel.add(ui.Label(
-    'MODIS’s own timestamp for this image: ~' + actual + ' Hungarian time',
-    {fontSize: '12px', fontWeight: 'bold', color: '#555', margin: '0'}));
-  overpassPanel.add(ui.Label(
-    'Averaged over the accepted pixels — compare to the long-run nominal window shown above ('
+  overpassMainLabel.setValue('MODIS’s own timestamp for this image: ~' + actual + ' Hungarian time');
+  overpassDetailsPanel.add(ui.Label(
+    'Averaged over the accepted pixels. Compare to the long-run nominal window shown above ('
     + passClockWindow(streamId, dstr) + '), itself measured from the 2003–2022 historical '
     + 'record. Terra and Aqua have both drifted in their orbits since 2023, so a given day’s '
-    + 'real pass time can differ from that nominal window — both numbers are real, measured '
+    + 'real pass time can differ from that nominal window: both numbers are real, measured '
     + 'values, so comparing them directly already tells the full story.',
     {fontSize: '11px', color: '#888', margin: '1px 0 0 0'}));
   var biasNote = driftBiasNote(streamId);
   if (biasNote) {
-    overpassPanel.add(ui.Label(
-      biasNote + ' This is a known, described limitation — not yet corrected for, and its '
+    overpassDetailsPanel.add(ui.Label(
+      biasNote + ' This is a known, described limitation (not yet corrected for), and its '
       + 'exact size for Balaton has not yet been estimated.',
       {fontSize: '11px', color: '#cc4c02', margin: '2px 0 0 0'}));
   }
@@ -1084,6 +1155,7 @@ function fillOverpassPanel(streamId, dstr, meanUtcHour) {
 
 function fillDailyReadout(streamId, dstr, dayName, p) {
   dailyReadout.clear();
+  dailyReadout.style().set('backgroundColor', DEFAULT_READOUT_BG);
   dailyReadout.add(ui.Label(
     STREAMS[streamId].short + '  ·  ' + dayName + ' ' + dstr.slice(0, 4),
     {fontWeight: 'bold', fontSize: '14px', margin: '0 0 4px 0'}));
@@ -1104,6 +1176,7 @@ function fillDailyReadout(streamId, dstr, dayName, p) {
   }
 
   var raw = p.classification;
+  dailyReadout.style().set('backgroundColor', LABEL_BG[raw] || DEFAULT_READOUT_BG);
 
   // Verdict + its percentile on one line — the label is a threshold band, so the
   // percentile beside it shows whether a reading sits near a boundary.
@@ -1116,7 +1189,7 @@ function fillDailyReadout(streamId, dstr, dayName, p) {
   dailyReadout.add(kv('Lake surface', fmt(p.daily_lst_c) + ' °C'));
   dailyReadout.add(kv('vs normal', signed(p.anomaly_vs_median_c) + ' °C'));
   dailyReadout.add(ui.Label('Each pixel compared to its own 2003–2022 normal for '
-    + dayName + ' ± 5 days, then averaged over the lake — not one single lake-wide normal.',
+    + dayName + ' ± 5 days, then averaged over the lake, not one single lake-wide normal.',
     {fontSize: '11px', color: '#999', margin: '1px 0 4px 0'}));
   dailyReadout.add(kv('Clear-sky view',
     Math.round(p.valid_water_fraction * 100) + '% of the ' + regionWord(regionId) + ' ('
@@ -1129,7 +1202,7 @@ function fillPassTable(dstr, byStream) {
   passTablePanel.add(ui.Label('The same date seen by each satellite pass',
     {fontWeight: 'bold', fontSize: '14px', margin: '4px 0 1px 0'}));
   passTablePanel.add(ui.Label(
-    'Each pass is measured and judged on its own — they are never averaged together.',
+    'Each pass is measured and judged on its own: they are never averaged together.',
     {fontSize: '12px', color: '#888', margin: '0 0 3px 0'}));
 
   // Every cell — header and body — sets margin:'0' and the same width, so the
@@ -1191,7 +1264,7 @@ function fillPassTable(dstr, byStream) {
     {fontSize: '11px', color: '#888', margin: '4px 0 0 0'}));
   passTablePanel.add(ui.Label(
     '"rank" = where the reading sits in the 2003–2022 record; the verdict bands are at the '
-    + '90th / 95th / 99th percentile, so a rank near a line can go either way.',
+    + '90th / 95th percentile, so a rank near a line can go either way.',
     {fontSize: '11px', color: '#888', margin: '1px 0 0 0'}));
 }
 
@@ -1201,14 +1274,14 @@ function fillPassTable(dstr, byStream) {
 // pass's overpass hour; sunshine and rain are whole-day totals.
 function fillWeatherPanel(dstr, streamId, w) {
   weatherPanel.clear();
-  weatherPanel.add(ui.Label('Weather — ' + STREAMS[streamId].short + ', ' + passClockWindow(streamId, dstr),
+  weatherPanel.add(ui.Label('Weather: ' + STREAMS[streamId].short + ', ' + passClockWindow(streamId, dstr),
     {fontWeight: 'bold', fontSize: '14px', margin: '8px 0 1px 0'}));
   weatherPanel.add(ui.Label(
-    'ERA5-Land reanalysis — context for the reading, not a measurement of the water.',
+    'ERA5-Land reanalysis: context for the reading, not a measurement of the water.',
     {fontSize: '12px', color: '#888', margin: '0 0 3px 0'}));
   if (regionSelect.getValue() !== 'whole_lake') {
     weatherPanel.add(ui.Label(
-      'Always whole-lake — ERA5-Land’s ~9 km grid is too coarse to usefully tell basins apart.',
+      'Always whole-lake: ERA5-Land’s ~9 km grid is too coarse to usefully tell basins apart.',
       {fontSize: '11px', color: '#999', margin: '0 0 3px 0'}));
   }
 
@@ -1247,7 +1320,7 @@ function fillWeatherPanel(dstr, streamId, w) {
     'Calm, sunny weather lets the surface skin run hot by day and cold before dawn; wind mixes it '
     + 'away, cloud and cold air pull it toward the air. "% of a clear day" = the day\'s sunshine '
     + '÷ the cloudless maximum for this date and latitude (Sun geometry, less ~25% for a clean '
-    + 'atmosphere) — only meaningful in daylight. "Air vs dew point" is a rough fog-risk reading '
+    + 'atmosphere), and is only meaningful in daylight. "Air vs dew point" is a rough fog-risk reading '
     + 'that works at any hour, including the two night passes. ERA5-Land\'s ~9 km grid is coarse '
     + 'next to the lake, so its wind runs a little low.',
     {fontSize: '11px', color: '#888', margin: '4px 0 0 0'}));
@@ -1316,13 +1389,13 @@ function fillMonthlyReadout(streamId, monthName, p) {
     monthlyReadout.add(bigLabel('Not enough clear days to summarise', '#cc4c02'));
     monthlyReadout.add(kv('Clear days', p.valid_day_count + ' of ' + p.calendar_day_count
       + (p.low_coverage_day_count > 0 ? '  (' + p.low_coverage_day_count + ' low coverage)' : '')
-      + ' — a summary needs at least 3'));
+      + ' (a summary needs at least 3)'));
     return;
   }
   monthlyReadout.add(kv('Average lake surface', fmt(p.monthly_mean_lst_c) + ' °C'));
   monthlyReadout.add(kv('vs normal', signed(p.monthly_mean_anomaly_vs_median_c) + ' °C'));
-  monthlyReadout.add(ui.Label('Mean of each day’s own pixel-first anomaly for this month '
-    + '— each pixel compared to its own 2003–2022 normal before averaging.',
+  monthlyReadout.add(ui.Label('Mean of each day’s own pixel-first anomaly for this month: '
+    + 'each pixel compared to its own 2003–2022 normal before averaging.',
     {fontSize: '11px', color: '#999', margin: '1px 0 4px 0'}));
   // Two different things: how many DAYS of the month had a reading (temporal),
   // and how much of the LAKE those readings covered on average (spatial).
@@ -1335,7 +1408,7 @@ function fillMonthlyReadout(streamId, monthName, p) {
   }
   if (p.low_coverage_day_count >= p.valid_day_count && p.valid_day_count > 0) {
     monthlyReadout.add(ui.Label(
-      'Every clear day this month saw under 15% of the lake — this summary rests on very thin '
+      'Every clear day this month saw under 15% of the lake, so this summary rests on very thin '
       + 'coverage; treat it with caution.',
       {fontSize: '12px', color: '#cc4c02', margin: '2px 0 4px 0'}));
   }
@@ -1345,7 +1418,7 @@ function fillMonthlyReadout(streamId, monthName, p) {
   monthlyReadout.add(kv('Biggest single-day jump',
     '+' + fmt(p.max_anomaly_vs_median_c) + ' °C on ' + p.max_anomaly_vs_median_date));
   monthlyReadout.add(ui.Label(
-    'Map: this month pixel by pixel — where the lake ran warmer or cooler. Rescaled so its level '
+    'Map: this month pixel by pixel, where the lake ran warmer or cooler. Rescaled so its level '
     + 'matches the figure above: a plain pixel average runs ~0.5 °C warm because warm days are the '
     + 'clearer ones ("clear-sky bias"). Blank areas were never seen clearly.',
     {fontSize: '11px', color: '#999', margin: '3px 0 0 0'}));
@@ -1451,8 +1524,11 @@ function drawSeriesChart(target, rows, title, highlightDate) {
   if (hasHl) { series[2] = {lineWidth: 0, pointSize: 7, color: '#ffd600'}; }
 
   var chart = ui.Chart(data, 'LineChart', {
-    title: title,
-    height: 235,
+    // The question itself is the title — color meaning is already covered by the
+    // chart's own legend ("Measured" / "Normal" / "Selected day"), so no separate
+    // caption paragraph is needed underneath.
+    title: 'How unusual vs. the 20-year normal?  ' + title,
+    height: 340,
     interpolateNulls: false,
     series: series,
     hAxis: {slantedText: true, slantedTextAngle: 60, textStyle: {fontSize: 10}},
@@ -1468,17 +1544,12 @@ function drawSeriesChart(target, rows, title, highlightDate) {
     });
   }
   target.add(chart);
-  target.add(ui.Label(
-    'One point per day of the chosen month. Red dots: the measured lake-surface temperature '
-    + 'on days clear enough to see. Blue line: what that reading would have been exactly at '
-    + 'normal — each pixel is compared with its own 2003–2022 normal first, then averaged, so '
-    + 'there is no single lake-wide normal to plot directly; this line is reconstructed from '
-    + 'the measured value and that day’s anomaly. A gap means that day was too cloudy for a '
-    + 'reading. The vertical distance between a dot and the blue line is that day’s anomaly — '
-    + 'look for the dots furthest from the line.'
-    + (hasHl ? ' The yellow dot is the day shown above; click any red dot to jump to it.'
-             : (clickable ? ' Click any red dot to jump to that day.' : '')),
-    {fontSize: '12px', color: '#777', margin: '2px 0 8px 0'}));
+  if (clickable) {
+    target.add(ui.Label(
+      hasHl ? 'Yellow = the day shown above. Click any red dot to jump to it.'
+            : 'Click any red dot to jump to that day.',
+      {fontSize: '11px', color: '#999', margin: '2px 0 8px 0'}));
+  }
 }
 
 /**
@@ -1516,8 +1587,8 @@ function drawMonthlySeriesChart(target, rows, title, highlightMonth) {
   if (hasHl) { series[2] = {lineWidth: 0, pointSize: 8, color: '#ffd600'}; }
 
   var chart = ui.Chart(data, 'LineChart', {
-    title: title,
-    height: 235,
+    title: 'How unusual vs. the 20-year normal?  ' + title,
+    height: 340,
     interpolateNulls: false,
     series: series,
     hAxis: {slantedText: true, slantedTextAngle: 60, textStyle: {fontSize: 11}},
@@ -1533,12 +1604,9 @@ function drawMonthlySeriesChart(target, rows, title, highlightMonth) {
   });
   target.add(chart);
   target.add(ui.Label(
-    'One point per month of the selected year. Red: that month\'s average lake-surface '
-    + 'temperature. Blue line: the typical value for that calendar month (2003–2022 median). '
-    + 'A gap means too few clear days that month to report a value. '
-    + (hasHl ? 'The yellow dot is the month shown above; click any red point to jump to it.'
-             : 'Click any red point to jump to that month.'),
-    {fontSize: '12px', color: '#777', margin: '2px 0 8px 0'}));
+    hasHl ? 'Yellow = the month shown above. Click any red point to jump to it.'
+          : 'Click any red point to jump to that month.',
+    {fontSize: '11px', color: '#999', margin: '2px 0 8px 0'}));
 }
 
 /* ------------------------------------------------------------------- legend */
@@ -1624,9 +1692,12 @@ function refresh() {
   passTablePanel.style().set('shown', isDaily);
   weatherPanel.style().set('shown', isDaily);
   overpassPanel.style().set('shown', isDaily);
-  // Temperature/Anomaly toggle: shown in both views now that the monthly anomaly map is
-  // cheap enough to offer too — only the per-day coverage breakdown below it stays daily-only.
-  anomalyCoveragePanel.style().set('shown', isDaily);
+  // Temperature/Anomaly toggle (mapModeSelect itself): shown in both views now that the
+  // monthly anomaly map is cheap enough to offer too. The coverage breakdown below it
+  // stays daily-only by design — drawMonthlyAnomalyMap never computes a coverage number,
+  // so the block (headline + its question toggle + details) is hidden outright whenever
+  // it would have nothing to show, rather than showing a live button over empty content.
+  anomalyCoveragePanel.style().set('shown', isDaily && mapModeSelect.getValue() === 'anomaly');
   monthGroup.style().set('shown', !isDaily);
   monthlyReadout.style().set('shown', !isDaily);
   monthlyChartPanel.style().set('shown', !isDaily);

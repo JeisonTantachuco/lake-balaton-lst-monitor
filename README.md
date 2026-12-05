@@ -43,6 +43,7 @@ app/                     the Earth Engine App source (balaton_anomaly_app.js) â€
 docs/                    the methods and validation report, and the user guide
 tools/                   the Python scripts that build the baseline and the monitoring record (see below)
 .github/workflows/       the scheduled job that keeps the monitoring record up to date
+LICENSE                  MIT license for this repository's code
 ```
 
 ## How the data behind the app is produced
